@@ -5,6 +5,9 @@ Status: 実験仮説。正式なTHP-TCP token table、CBOR field table、Phase0 
 参照したPixelは `Summer110622/Pixel` の MIT license、revision
 `a9c0a1a09308fb5c6a64fe43fceeafa5548e7c01` である。PixelはUTF-8 byteを3個ずつRGB tripletへ可逆にまとめ、BPE/WordPiece語彙を使わずに小型Transformerへ入力する研究実装である。ただしRGB化はbyteの再配置であり、意味圧縮でもentropy削減でもない。README自身も、RGB packingは可逆なgroupingであり、semantic compressionや性能向上の証明ではないと限定している。
 
+QOIは `phoboslab/qoi` の MIT license、revision
+`ffb2d2cb74a1de60819b21b939f7209aa53e91c1` を参照した。QOIは固定header、index/RLE/delta/RGB chunk、end markerからなる単純なlossless RGB/RGBA codecであり、今回の検証では公式 `qoi.h` を外部参照としてコンパイルし、Pixel梱包後のRGB列を完全復元した。
+
 ## 仮説
 
 THP-TCPの通常通信を、モデル固有のtokenizerや「token organizer」に依存せず、次の順で表せるかを検証する。
@@ -29,21 +32,23 @@ codec候補は次をすべて満たす場合だけ実験プロファイルとし
 
 ## 2026-12-10 実測
 
-ホストの `/usr/bin/magick`（AVIF delegate: libheif 1.23.6相当）で、byte列をRGB PPMへ詰め、AVIF候補を生成してRGBを復元した。AVIFは `quality=100` と `heic:lossless=true` を指定したが、今回の経路ではbyte完全一致にならなかった。これはAVIF規格全体の不可能性ではなく、採用したencoder経路の不合格記録である。
+ホストの `/usr/bin/magick`（AVIF delegate: libheif 1.23.6相当）とQOI公式参照実装で、byte列をRGB tripletへ詰め、codecを生成してRGBを復元した。AVIFは `quality=100` と `heic:lossless=true` を指定したが、今回の経路ではbyte完全一致にならなかった。これはAVIF規格全体の不可能性ではなく、採用したencoder経路の不合格記録である。
 
-| payload | raw | zstd -19 | xz -9e | AVIF候補 | AVIF byte完全一致 | lossless WebP | WebP完全一致 |
-|---|---:|---:|---:|---:|:---:|---:|:---:|
-| 小型LIVE相当 | 130 | 65 | 124 | 418 | no | 194 | yes |
-| 反復context | 30,720 | 84 | 200 | 12,054 | no | 150 | yes |
-| 暗号化相当random | 8,192 | 8,206 | 8,260 | 6,155 | no | 8,332 | yes |
+| payload | raw | zstd -19 | xz -9e | QOI | QOI完全一致 | AVIF候補 | AVIF完全一致 | lossless WebP | WebP完全一致 |
+|---|---:|---:|---:|---:|:---:|---:|:---:|---:|:---:|
+| 小型LIVE相当 | 130 | 65 | 124 | 178 | yes | 418 | no | 194 | yes |
+| 反復context | 30,720 | 84 | 200 | 19,520 | yes | 12,054 | no | 150 | yes |
+| 暗号化相当random | 8,192 | 8,206 | 8,260 | 10,944 | yes | 6,155 | no | 8,332 | yes |
+| 正規化辞書snapshot | 48,640 | 680 | — | 52,694 | yes | 19,431 | no | 1,710 | yes |
 
-この測定だけから「AVIFが常に大きい／小さい」とは結論しない。結論できるのは、現在のAVIF経路はTHP-TCPのlossless受理条件を満たさず、zstdは反復する意味payloadで強く、暗号化相当データではいずれの汎用lossless codecも利益がほぼない、ということだけである。画像形式ではJPEG XLも可逆対応候補だが、現ホストに検証可能なencoder/decoderが無いため未判定である。
+この測定だけから「AVIFが常に大きい／小さい」とは結論しない。結論できるのは、現在のAVIF経路はTHP-TCPのlossless受理条件を満たさず、QOIは完全復元するがzstd/WebPよりサイズが大きく、zstdは反復する意味payloadで特に強い、ということだけである。QOIは速度・実装サイズ・ストリーミング簡易性を優先する低依存profileには価値があるが、サイズ最小profileの第一候補にはならない。Tagger/PIGの正規化辞書を正式入力にした測定は、現時点では両リポジトリの所在・revisionがこのworkspaceの開発支援inventoryに無いため、ここでは代表的な正規化snapshotで代替した。画像形式ではJPEG XLも可逆対応候補だが、現ホストに検証可能なencoder/decoderが無いため未判定である。
 
 ## THP-TCPへの暫定提案
 
 - bootstrap JSONは残す。仕様、token table、CBOR table、辞書世代、codec profileのhashを交換する。
 - LIVEの意味payloadは、共有辞書IDと最小deltaを先に作り、generic compressionはその後に適用する。
-- `COMP_PROFILE` は正式token追加ではなく、実験範囲ではexperimental/private profileとして、`raw`、`zstd`、`webp-lossless`、`avif-lossless-candidate`、`jxl-lossless-candidate`をnegotiationする。
+- `COMP_PROFILE` は正式token追加ではなく、実験範囲ではexperimental/private profileとして、`raw`、`zstd`、`qoi-rgb`、`webp-lossless`、`avif-lossless-candidate`、`jxl-lossless-candidate`をnegotiationする。
+- Tagger/PIGの共通正規化後辞書は、意味ID・辞書世代・resolution・entry count・padding長・復元hashを外側のmetadataに固定し、辞書byte列だけをPixel/QOI等のcarrier候補へ渡す。辞書IDの意味をcodecから推測させない。
 - codecは推測で選ばず、同一payloadのraw/envelope後サイズとround-trip hashを記録し、最小のものだけを使う。小さいpayloadではcodec headerが勝つため、threshold未満はrawのままにする。
 - Pixel packingはwire意味層の代わりにしない。意味は辞書とstate delta、Pixelはbyte carrier候補である。
 
