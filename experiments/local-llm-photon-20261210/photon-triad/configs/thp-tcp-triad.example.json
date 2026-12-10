@@ -1,0 +1,76 @@
+{
+  "topic": "コーディング難題: 可変タグ内容を外部辞書へ退避し、会話線をIDだけに保ったままUPDATEとCONTを分離し、辞書再取得・重複排除・deterministic CBOR復号を壊さず協働実装する。題材は、こういうユーザ要求は困る。",
+  "goal": "難題を自発分解し、他peerのID更新を批判し、ASM理由と倫理判定つき合意形成提案をUPDATE 0x13へ最小deterministic binary化する",
+  "speed_profile": "high_rotation",
+  "rounds": 2,
+  "autonomous_debate": true,
+  "spontaneous_retries": 2,
+  "stages": [
+    {
+      "name": "PROPOSE",
+      "instruction": "自分で新しい問題を立て、最初の合意形成提案を出す。"
+    },
+    {
+      "name": "REACT",
+      "instruction": "外部辞書lookupの直前タグを見て、どう思うかを批判し、修正案を出す。"
+    },
+    {
+      "name": "CONSENSUS",
+      "instruction": "前段の提案と反応を統合し、こう思うという採用可能な合意形成提案を出す。"
+    },
+    {
+      "name": "CONFIRM",
+      "instruction": "合意形成提案を確認する。じゃあコレでいい？に対して、良いよ=1、駄目だな=0、不明=2を返す。"
+    }
+  ],
+  "pseudo_emotion_required": true,
+  "calibration_device": "cpu",
+  "calibration_backend": "auto",
+  "transcript": "../../../logs/photon-thp-tcp-triad.bin",
+  "tag_store": "../../../logs/photon-thp-tcp-triad.dict.json",
+  "ethics_dictionary": "../../../logs/photon-thp-tcp-triad.ethics.json",
+  "peers": [
+    {
+      "id": "gemma4",
+      "role": "protocol-spec-reviewer",
+      "runtime": "native",
+      "source": "../../../models/gemma4/gemma-4-E4B-it-Q4_0.gguf",
+      "bundle": "../../../models/gemma4-photon/gemma-4-E4B-it.photon",
+      "worker": "../.build/photon-core-vulkan",
+      "cache": "../../../.photon/triad-cache/gemma4",
+      "native_server": "../../llama-cpp-rdna-boosts/build-rdna-vulkan/bin/llama-server",
+      "native_port": 18084,
+      "device": "cpu",
+      "gpu_layers": 0,
+      "context": 4096,
+      "threads": 4,
+      "max_tokens": 256
+    },
+    {
+      "id": "inkling",
+      "role": "runtime-and-kairo-reviewer",
+      "runtime": "photon",
+      "source": "../../../models/inkling-2-mini-uncensored/Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf",
+      "bundle": "../../../models/inkling-2-mini-photon/Inkling-2-Mini-Uncensored.photon",
+      "worker": "../.build/photon-core-vulkan",
+      "cache": "../../../.photon/triad-cache/inkling",
+      "device": "gpu",
+      "context": 4096,
+      "threads": 4,
+      "max_tokens": 192
+    },
+    {
+      "id": "qwen3",
+      "role": "implementation-and-test-reviewer",
+      "runtime": "photon",
+      "source": "../../../models/qwen3-4b/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "bundle": "../../../models/qwen3-4b-photon/Qwen3-4B-Instruct-2507-Q4_K_M.photon",
+      "worker": "../.build/photon-core-vulkan",
+      "cache": "../../../.photon/triad-cache/qwen3",
+      "device": "gpu",
+      "context": 4096,
+      "threads": 4,
+      "max_tokens": 192
+    }
+  ]
+}

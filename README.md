@@ -55,6 +55,11 @@ Tables:
 
 Primary development log (ground truth of evolution):
 - `logs/flux-zen-talk-log.txt`
+- `docs/devlogs/20261210-local-llm-photon-thp-tcp-development-report.md`
+
+Experimental execution architecture (non-normative draft):
+- `docs/spec/THP-TCP-PHOTON-Execution-Architecture-draft.md`
+- `experiments/local-llm-photon-20261210/`
 
 Evaluation:
 - AI Harmony Evaluation: `docs/eval/THP-TCP-AI-Harmony-Evaluation.md`

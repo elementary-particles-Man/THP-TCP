@@ -1,0 +1,1 @@
+{"schema":1,"tags":{"254edc121cc19450":{"a":[128,128,128,0,0,128,0],"b":"","c":"","e":"","i":"","n":""},"996ae4c71797fbe9":{"a":[10,0,0,0,10,0,0],"b":"None","c":"Replace 'GOAL' with 'UPDATE'","e":"Redundant goal statement; UPDATE 0x13 is the target state","i":"SEED redundancy","n":"Implement CBOR delta encoding for state transitions"}}}

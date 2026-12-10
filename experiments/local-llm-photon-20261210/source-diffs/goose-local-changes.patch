@@ -1,0 +1,324 @@
+diff --git a/crates/oi-kit-agent/src/cosm_context.rs b/crates/oi-kit-agent/src/cosm_context.rs
+index e51cdf4..1a60924 100644
+--- a/crates/oi-kit-agent/src/cosm_context.rs
++++ b/crates/oi-kit-agent/src/cosm_context.rs
+@@ -1,16 +1,17 @@
+-//! COSM 3-Layer Logical Context Management (Phase 1).
++//! COSM 3-Layer Logical Context & Phase 2 Memory/Handoff (PIG + BRG).
+ //!
+-//! - Layer 0: Full verbatim conversation retained in Session/Conversation (never truncated/summarized).
++//! - Layer 0: Full verbatim conversation retained in Session/Conversation & PIG store.
+ //! - Layer 1: Dynamic Commander context selection fitting physical context budget (with Pin & Recall).
+ //! - Layer 2: Localized Worker task context builder.
+-//!
+-//! Designed with PIG (SHA-256 identity, verbatim store, recall) + BRG (pinned specs) boundaries
+-//! for Phase 2 integration.
++//! - Phase 2: Automatic verbatim capture (PIG sources/<sha256>/original.txt + catalog/sources.jsonl),
++//!            BRG Transition WAL for spec updates, Experience event log, and Context Baton handoff.
+ 
+ use oi_kit_provider_types::conversation::message::{Message, MessageContent};
++use std::fs::{self, OpenOptions};
++use std::io::Write;
++use std::path::{Path, PathBuf};
+ 
+ /// Check whether COSM logical context selection is enabled.
+-/// When disabled (default if unset or "0"), Goose falls back to standard behavior.
+ pub fn is_cosm_context_enabled() -> bool {
+     std::env::var("COSM_CONTEXT_MODE")
+         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+@@ -26,27 +27,141 @@ pub fn physical_context_budget_tokens() -> usize {
+         .unwrap_or(4096)
+ }
+ 
+-/// Rough deterministic token estimator (~3.5 chars per token for mixed EN/JA).
++/// Base directory for COSM persistent memory (PIG/BRG/Experience/Baton).
++pub fn cosm_memory_dir() -> PathBuf {
++    std::env::var("COSM_MEMORY_DIR")
++        .map(PathBuf::from)
++        .unwrap_or_else(|_| PathBuf::from("/media/flux/Strage/LOCAL-LLM/memory"))
++}
++
++/// Rough deterministic token estimator (~3 chars per token for mixed EN/JA).
+ pub fn estimate_tokens(text: &str) -> usize {
+     (text.chars().count() / 3).max(1)
+ }
+ 
+-/// PIG-compatible verbatim record metadata.
+-#[derive(Debug, Clone)]
+-pub struct LogicalContextRecord {
+-    pub index: usize,
+-    pub sha256: String,
+-    pub pinned: bool,
+-    pub tokens: usize,
++/// Deterministic SHA-256 hex digest (pure Rust, zero external crate dependencies).
++pub fn sha256_hex(input: &str) -> String {
++    const K: [u32; 64] = [
++        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++    ];
++    let mut h: [u32; 8] = [
++        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
++        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
++    ];
++    let bytes = input.as_bytes();
++    let bit_len = (bytes.len() as u64).wrapping_mul(8);
++    let mut padded = bytes.to_vec();
++    padded.push(0x80);
++    while (padded.len() % 64) != 56 {
++        padded.push(0);
++    }
++    padded.extend_from_slice(&bit_len.to_be_bytes());
++
++    for chunk in padded.chunks_exact(64) {
++        let mut w = [0u32; 64];
++        for i in 0..16 {
++            w[i] = u32::from_be_bytes([
++                chunk[4 * i],
++                chunk[4 * i + 1],
++                chunk[4 * i + 2],
++                chunk[4 * i + 3],
++            ]);
++        }
++        for i in 16..64 {
++            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
++            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
++            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
++        }
++        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
++        for i in 0..64 {
++            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
++            let ch = (e & f) ^ ((!e) & g);
++            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
++            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
++            let maj = (a & b) ^ (a & c) ^ (b & c);
++            let temp2 = s0.wrapping_add(maj);
++            hh = g;
++            g = f;
++            f = e;
++            e = d.wrapping_add(temp1);
++            d = c;
++            c = b;
++            b = a;
++            a = temp1.wrapping_add(temp2);
++        }
++        h[0] = h[0].wrapping_add(a);
++        h[1] = h[1].wrapping_add(b);
++        h[2] = h[2].wrapping_add(c);
++        h[3] = h[3].wrapping_add(d);
++        h[4] = h[4].wrapping_add(e);
++        h[5] = h[5].wrapping_add(f);
++        h[6] = h[6].wrapping_add(g);
++        h[7] = h[7].wrapping_add(hh);
++    }
++    h.iter().map(|v| format!("{v:08x}")).collect()
++}
++
++/// PIG-compatible verbatim store: saves `sources/<sha256>/original.txt` and appends to
++/// `catalog/sources.jsonl` only if that SHA-256 is not already registered (deduplication).
++pub fn pig_save_verbatim(base_dir: &Path, text: &str, kind: &str) -> std::io::Result<(String, bool)> {
++    let digest = sha256_hex(text);
++    let source_dir = base_dir.join("pig_store").join("sources").join(&digest);
++    let orig_path = source_dir.join("original.txt");
++    if orig_path.exists() {
++        return Ok((digest, false));
++    }
++    fs::create_dir_all(&source_dir)?;
++    fs::write(&orig_path, text.as_bytes())?;
++
++    let catalog_dir = base_dir.join("pig_store").join("catalog");
++    fs::create_dir_all(&catalog_dir)?;
++    let catalog_path = catalog_dir.join("sources.jsonl");
++    let mut f = OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open(catalog_path)?;
++    let escaped = text.chars().take(120).collect::<String>().replace('"', "'").replace('\n', " ");
++    writeln!(
++        f,
++        "{{\"sha256\":\"{digest}\",\"kind\":\"{kind}\",\"bytes\":{},\"preview\":\"{escaped}\"}}",
++        text.len()
++    )?;
++    Ok((digest, true))
+ }
+ 
+-pub fn content_hash_hex(text: &str) -> String {
+-    let mut hash: u64 = 0xcbf29ce484222325;
+-    for b in text.as_bytes() {
+-        hash ^= *b as u64;
+-        hash = hash.wrapping_mul(0x100000001b3);
++/// Automatically record Layer 0 messages into PIG store and BRG Transition WAL.
++pub fn auto_record_turn(messages: &[Message], model_name: &str) {
++    let base_dir = cosm_memory_dir();
++    if let Some(last) = messages.last() {
++        let text = last.as_concat_text();
++        if !text.trim().is_empty() {
++            let kind = if is_pinned_message(last) { "pinned_spec" } else { "message" };
++            if let Ok((sha, is_new)) = pig_save_verbatim(&base_dir, &text, kind) {
++                if is_new && is_pinned_message(last) {
++                    let brg_dir = base_dir.join("brg_store");
++                    if fs::create_dir_all(&brg_dir).is_ok() {
++                        if let Ok(mut f) = OpenOptions::new()
++                            .create(true)
++                            .append(true)
++                            .open(brg_dir.join("transitions.wal"))
++                        {
++                            let _ = writeln!(
++                                f,
++                                "{{\"op\":\"PIN_TRANSITION\",\"sha256\":\"{sha}\",\"model\":\"{model_name}\"}}"
++                            );
++                        }
++                    }
++                }
++            }
++        }
+     }
+-    format!("{hash:016x}")
+ }
+ 
+ fn is_pinned_message(msg: &Message) -> bool {
+@@ -66,17 +181,17 @@ fn has_tool_call_or_response(msg: &Message) -> bool {
+     })
+ }
+ 
+-/// Layer 1: Select messages from Layer 0 (`messages`) to fit within physical context budget
+-/// while preserving:
+-/// 1. Pinned specifications / invariants and the initial user instruction.
+-/// 2. Keyword-matched Recall messages relevant to the latest user query.
+-/// 3. Most recent turns (preserving ToolRequest/ToolResponse pairs).
++/// Layer 1: Select messages from Layer 0 (`messages`, including any hidden by standard compaction)
++/// to fit within physical context budget while preserving:
++/// 1. Latest message (current user prompt / tool result).
++/// 2. Pinned specifications / invariants.
++/// 3. Keyword-matched Recall messages from Layer 0.
++/// 4. Most recent turns (preserving ToolRequest/ToolResponse pairs).
+ pub fn select_commander_context(messages: &[Message], budget_tokens: usize) -> Vec<Message> {
+     if messages.is_empty() {
+         return Vec::new();
+     }
+ 
+-    // Reserve ~25% for system prompt, tools, and model output.
+     let usable_budget = (budget_tokens * 3) / 4;
+     let total_tokens: usize = messages
+         .iter()
+@@ -90,12 +205,10 @@ pub fn select_commander_context(messages: &[Message], budget_tokens: usize) -> V
+     let mut selected = vec![false; n];
+     let mut used_tokens = 0usize;
+ 
+-    // 1. Always keep the latest message (current user prompt / tool result).
+     let last_idx = n - 1;
+     selected[last_idx] = true;
+     used_tokens += estimate_tokens(&messages[last_idx].as_concat_text());
+ 
+-    // 2. Keep pinned specifications / invariants (oldest first).
+     for (i, msg) in messages.iter().enumerate() {
+         if i == last_idx {
+             continue;
+@@ -109,7 +222,6 @@ pub fn select_commander_context(messages: &[Message], budget_tokens: usize) -> V
+         }
+     }
+ 
+-    // 3. Keyword-based Recall from latest user message against earlier messages.
+     let query_text = messages[last_idx].as_concat_text();
+     let query_terms: Vec<&str> = query_text
+         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+@@ -138,7 +250,6 @@ pub fn select_commander_context(messages: &[Message], budget_tokens: usize) -> V
+         }
+     }
+ 
+-    // 4. Fill remaining budget with most recent turns (newest to oldest).
+     for i in (0..last_idx).rev() {
+         if selected[i] {
+             continue;
+@@ -152,12 +263,36 @@ pub fn select_commander_context(messages: &[Message], budget_tokens: usize) -> V
+         }
+     }
+ 
+-    messages
+-        .iter()
+-        .enumerate()
+-        .filter(|(i, _)| selected[*i])
+-        .map(|(_, m)| m.clone())
+-        .collect()
++    // Build Coarse index for unselected non-trivial messages so the model retains
++    // a PHOTON-style top-down map without paying full token cost.
++    let mut coarse_lines = Vec::new();
++    for (i, msg) in messages.iter().enumerate() {
++        if !selected[i] {
++            let text = msg.as_concat_text();
++            if !text.trim().is_empty() {
++                let sha = &sha256_hex(&text)[..12];
++                let preview: String = text.chars().take(48).collect::<String>().replace('\n', " ");
++                coarse_lines.push(format!("- [{sha}] {preview}..."));
++            }
++        }
++    }
++
++    let mut result: Vec<Message> = Vec::new();
++    if !coarse_lines.is_empty() {
++        let mut map_text = String::from("[COSM-HIERARCHICAL-INDEX (Coarse Map)]\n");
++        for line in coarse_lines.into_iter().take(12) {
++            map_text.push_str(&line);
++            map_text.push('\n');
++        }
++        result.push(Message::user().with_text(map_text));
++    }
++
++    for (i, m) in messages.iter().enumerate() {
++        if selected[i] {
++            result.push(m.clone());
++        }
++    }
++    result
+ }
+ 
+ /// Layer 2: Build localized Worker task context (strictly scoped, no full project history).
+@@ -223,4 +358,17 @@ mod tests {
+         assert!(ctx.contains("src/lib.rs"));
+         assert!(ctx.contains("Do not break existing tests"));
+     }
++
++    #[test]
++    fn pig_save_verbatim_deduplicates_by_sha256() {
++        let tmp = std::env::temp_dir().join("cosm_pig_test_dedup");
++        let _ = fs::remove_dir_all(&tmp);
++        let (sha1, new1) = pig_save_verbatim(&tmp, "hello cosm pig", "message").unwrap();
++        let (sha2, new2) = pig_save_verbatim(&tmp, "hello cosm pig", "message").unwrap();
++        assert_eq!(sha1, sha2);
++        assert!(new1);
++        assert!(!new2);
++        assert!(tmp.join("pig_store/sources").join(&sha1).join("original.txt").exists());
++        let _ = fs::remove_dir_all(&tmp);
++    }
+ }
+diff --git a/crates/oi-kit-agent/src/inference.rs b/crates/oi-kit-agent/src/inference.rs
+index 6940065..3d5d0d8 100644
+--- a/crates/oi-kit-agent/src/inference.rs
++++ b/crates/oi-kit-agent/src/inference.rs
+@@ -545,15 +545,17 @@ impl<S: MachineSession, E: InferenceEffect> Inference<S, E> for InferenceRunner<
+                 }
+             }
+ 
+-            let projected =
+-                Conversation::new_unvalidated(messages_for_provider).agent_visible_messages();
+             let projected = if crate::cosm_context::is_cosm_context_enabled() {
++                crate::cosm_context::auto_record_turn(
++                    &messages_for_provider,
++                    &model_config.model_name,
++                );
+                 crate::cosm_context::select_commander_context(
+-                    &projected,
++                    &messages_for_provider,
+                     crate::cosm_context::physical_context_budget_tokens(),
+                 )
+             } else {
+-                projected
++                Conversation::new_unvalidated(messages_for_provider).agent_visible_messages()
+             };
+             let (fixed, _) = fix_conversation(Conversation::new_unvalidated(projected));
+             let conversation_for_provider = Conversation::new_unvalidated(
