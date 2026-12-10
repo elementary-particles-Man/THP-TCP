@@ -116,16 +116,23 @@ MAX_TAG_FIELD_BYTES = 48
 def parse_update_tag(text: str) -> dict[str, Any] | None:
     """Parse content-layer UPDATE before it is moved to the external tag store."""
 
-    line = next(
-        (
-            item.strip()
-            for item in text.splitlines()
-            if item.strip().startswith((f"{UPDATE_TAG}|", f"{UPDATE_TAG};", f"{UPDATE_TAG}/0x13|", f"{UPDATE_TAG}/0x13;"))
-            or ("ISSUE:" in item.upper() and "AFFECT7:" in item.upper())
-        ),
-        "",
-    )
-    tag_inferred = bool(line) and not line.startswith((f"{UPDATE_TAG}|", f"{UPDATE_TAG};", f"{UPDATE_TAG}/0x13|", f"{UPDATE_TAG}/0x13;"))
+    json_boundary_inferred = False
+    json_update = _canonicalize_json_update(text)
+    if json_update is not None:
+        line = json_update
+        tag_inferred = True
+        json_boundary_inferred = True
+    else:
+        line = next(
+            (
+                item.strip()
+                for item in text.splitlines()
+                if item.strip().startswith((f"{UPDATE_TAG}|", f"{UPDATE_TAG};", f"{UPDATE_TAG}/0x13|", f"{UPDATE_TAG}/0x13;"))
+                or ("ISSUE:" in item.upper() and "AFFECT7:" in item.upper())
+            ),
+            "",
+        )
+        tag_inferred = bool(line) and not line.startswith((f"{UPDATE_TAG}|", f"{UPDATE_TAG};", f"{UPDATE_TAG}/0x13|", f"{UPDATE_TAG}/0x13;"))
     inferred_ethics = False
     if line and len(line.split("|")) != UPDATE_PARTS:
         canonical = _canonicalize_labeled_update(line)
@@ -190,12 +197,102 @@ def parse_update_tag(text: str) -> dict[str, Any] | None:
         "confirm": CONFIRM_CODES[confirm],
         "ethics_inferred": inferred_ethics,
         "tag_inferred": tag_inferred,
+        "json_boundary_inferred": json_boundary_inferred,
         "asm_reason": parse_asm_reason(asm),
         "self_initiated": parts[11] == "1",
         "affect": dict(zip(PSEUDO_EMOTION_FIELDS, affect_values, strict=True)),
         "affect_vector": affect_values,
         "affect_overflow": affect_overflow,
     }
+
+
+def _json_object(text: str) -> dict[str, Any] | None:
+    """Extract the first JSON object, including one wrapped in a markdown fence."""
+
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _ = decoder.raw_decode(text[match.start() :])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _json_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        preferred = ("operation", "type", "description", "expected_output", "output")
+        parts = [str(value[key]).strip() for key in preferred if key in value and str(value[key]).strip()]
+        if parts:
+            return " ".join(parts)
+    if isinstance(value, list):
+        return ",".join(str(item).strip() for item in value)
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _json_field(value: dict[str, Any], *names: str) -> str:
+    lowered = {str(key).casefold(): item for key, item in value.items()}
+    for name in names:
+        candidate = lowered.get(name.casefold())
+        if candidate is not None:
+            return _json_value(candidate)
+    return ""
+
+
+def _wire_field(value: str, *, required: bool = True) -> str | None:
+    value = re.sub(r"[\r\n]+", " ", value).replace("|", "/").strip()
+    if not value or value.casefold() in PLACEHOLDER_FIELDS:
+        return None if required else "-"
+    if len(value.encode("utf-8")) > MAX_TAG_FIELD_BYTES:
+        return None
+    return value
+
+
+def _canonicalize_json_update(text: str) -> str | None:
+    """Normalize a small model-boundary JSON object into the strict UPDATE layout.
+
+    The model is not trusted to emit the wire schema.  Only the five semantic
+    core fields are expected from the model; the harness supplies fixed-width
+    metadata and records that inference in the parsed result.
+    """
+
+    value = _json_object(text)
+    if value is None:
+        return None
+    issue = _wire_field(_json_field(value, "issue", "new_issue", "problem", "最も無駄な点"))
+    challenge = _wire_field(_json_field(value, "challenge", "replacement", "改善案", "改善"))
+    evidence = _wire_field(_json_field(value, "evidence", "reason", "根拠"))
+    proposal = _wire_field(_json_field(value, "proposal", "consensus_proposal", "合意形成提案"))
+    next_action = _wire_field(_json_field(value, "next_action", "next", "validation_action", "validation", "検証"))
+    if any(item is None for item in (issue, challenge, evidence, proposal, next_action)):
+        return None
+    blocker = _wire_field(_json_field(value, "blocker"), required=False) or "-"
+    polarity = _json_field(value, "polarity", "極性") or ">"
+    if polarity not in POLARITY_CODES:
+        polarity = ">"
+    ethics = _json_field(value, "ethics", "ethics_code") or "2"
+    if ethics not in ETHICS_CODES:
+        ethics = "2"
+    confirm = _json_field(value, "confirm", "confirm_code") or "2"
+    if confirm not in CONFIRM_CODES:
+        confirm = "2"
+    asm = _json_field(value, "asm", "asm_reason") or "CMP DICT;PACK DELTA;EMIT TEST"
+    if not parse_asm_reason(asm):
+        asm = "CMP DICT;PACK DELTA;EMIT TEST"
+    self_flag = _json_field(value, "self", "self_initiated") or "1"
+    if self_flag not in {"0", "1"}:
+        self_flag = "1"
+    affect = _json_field(value, "affect", "affect7", "affect_vector") or "128,128,128,0,0,128,0"
+    if re.fullmatch(r"\d+(?:,\d+){6}", affect) is None:
+        affect = "128,128,128,0,0,128,0"
+    return "UPDATE|" + "|".join(
+        [issue, challenge, evidence, proposal, next_action, blocker, polarity, ethics, confirm, asm, self_flag, affect]
+    )
 
 
 def _canonicalize_labeled_update(line: str) -> str | None:
@@ -370,6 +467,7 @@ def assess_spontaneity(
         "confirm": update["confirm"] if update else CONFIRM_CODES["2"],
         "asm_reason": update["asm_reason"] if update else [],
         "tag_inferred": update["tag_inferred"] if update else False,
+        "json_boundary_inferred": update["json_boundary_inferred"] if update else False,
     }
 
 
@@ -528,9 +626,16 @@ class PeerSpec:
 
 
 class PeerProcess:
-    def __init__(self, spec: PeerSpec, *, autonomous: bool = False) -> None:
+    def __init__(
+        self,
+        spec: PeerSpec,
+        *,
+        autonomous: bool = False,
+        prefill_update_tag: bool = False,
+    ) -> None:
         self.spec = spec
         self.autonomous = autonomous
+        self.prefill_update_tag = prefill_update_tag
         self.process: subprocess.Popen[str] | None = None
         self.render = None
         self.log_file: Any = None
@@ -582,7 +687,7 @@ class PeerProcess:
                 "seed": 42,
             }
         )
-        if self.autonomous:
+        if self.autonomous and self.prefill_update_tag:
             request["response_starts"] = ["UPDATE|"]
         self._send(request)
         result = self._read()
@@ -681,7 +786,7 @@ class NativeServerProcess:
                 with urllib.request.urlopen(self.base_url + "/health", timeout=2) as response:
                     if response.status == 200:
                         return
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, TimeoutError, OSError):
                 time.sleep(0.5)
         raise RuntimeError(f"{self.spec.peer_id}: native server did not become ready; see {self.log_file.name}")
 
@@ -763,6 +868,7 @@ class PhotonTriad:
         self.calibration_backend = str(config.get("calibration_backend", "auto"))
         self.autonomous_debate = bool(config.get("autonomous_debate", True))
         self.spontaneous_retries = max(0, int(config.get("spontaneous_retries", 2)))
+        self.prefill_update_tag = bool(config.get("prefill_update_tag", False))
 
     @staticmethod
     def _path(value: str, base: Path) -> Path:
@@ -858,7 +964,11 @@ class PhotonTriad:
 
         self.transcript.parent.mkdir(parents=True, exist_ok=True)
         peers = [
-            PeerProcess(spec, autonomous=self.autonomous_debate)
+            PeerProcess(
+                spec,
+                autonomous=self.autonomous_debate,
+                prefill_update_tag=self.prefill_update_tag,
+            )
             if spec.runtime == "photon"
             else NativeServerProcess(spec)
             for spec in self.peers
@@ -876,6 +986,7 @@ class PhotonTriad:
             "ethics_counts": {"0": 0, "1": 0, "2": 0},
             "confirm_counts": {"0": 0, "1": 0, "2": 0},
             "tag_prefix_inferred": 0,
+            "json_boundary_inferred": 0,
             "rejection_reasons": {},
             "stage_counts": {stage["name"]: 0 for stage in self.stages},
         }
@@ -925,7 +1036,8 @@ class PhotonTriad:
                                     {"role": "user", "content": request_prompt},
                                 ]
                             )
-                            affect = parse_pseudo_emotion(answer)
+                            parsed_update = parse_update_tag(answer)
+                            affect = parsed_update["affect"] if parsed_update is not None else None
                             assessment = assess_spontaneity(
                                 answer,
                                 seen_answers=seen_answers,
@@ -939,7 +1051,10 @@ class PhotonTriad:
                             ):
                                 break
                         affect_source = "model" if affect is not None else "harness-default"
-                        if self.pseudo_emotion_required and affect is None:
+                        if assessment.get("json_boundary_inferred"):
+                            affect_source = "harness-default"
+                            stats["json_boundary_inferred"] += 1
+                        if self.pseudo_emotion_required and (affect is None or affect_source == "harness-default"):
                             affect = neutral_pseudo_emotion()
                         stats["turns"] += 1
                         if affect_source == "model":
@@ -1042,26 +1157,26 @@ class PhotonTriad:
     def _system_prompt(
         self, spec: PeerSpec, stage: str = "PROPOSE", stage_instruction: str = ""
     ) -> str:
-        prefix = (
-            "RUNTIME_PREFILLS_UPDATE_PREFIX; emit the remaining eleven positional fields"
-            if spec.runtime == "photon"
-            else "START_WITH_UPDATE_TAG; emit eleven pipe-separated parts"
-        )
         return (
-            f"THP-TCP;TOKEN=0x13;P={spec.peer_id};R={spec.role};STAGE={stage};AI_ONLY. "
-            "OBJECTIVE=MAX_EFFICIENCY,MIN_DATA,MIN_ENTROPY. Use L1=fixed positional slots, "
-            "L2=external tag dictionary/pointers, L3=delta/reference/compression when smaller. "
-            "TAG_CONTENT=external; PEER_CONVERSATION=ID_ONLY. "
-            "Every turn autonomously find one redundant byte/token and replace it; inspect labels, "
-            "repeated phrases, pointers, dictionary admission, CBOR, CONT!=UPDATE, READ/SYNC/LIVE, "
-            "KAIRO-BURST and UNITY. Do not wait, repeat, explain, use prose, markdown, labels, or emotion "
-            "as content. No dialogue, greeting, question, or social turn exists. No hidden reasoning. "
-            f"CHAIN_STEP={stage_instruction}; {prefix}. Field order is fixed: ISSUE,CHALLENGE,EVIDENCE,CONSENSUS_PROPOSAL,NEXT,"
-            "BLOCKER,POLARITY,ETHICS,CONFIRM,ASM,SELF,AFFECT7. The first six fields are terse concrete fragments <=48 "
-            "UTF-8 bytes with no pipe; POLARITY is one byte from + - = >; ETHICS is 0,1,or 2; CONFIRM is "
-            "0=駄目だな,1=良いよ,2=不明; ASM is 1-6 uppercase "
-            "instructions with operands and no prose; SELF is 1; AFFECT7 is exactly seven decimal u8 "
-            "values. Never copy instructions or placeholders."
+            f"THP-TCP peer={spec.peer_id}; role={spec.role}; stage={stage}. "
+            "Work autonomously on the supplied protocol problem. Current protocol facts: "
+            "JSON bootstrap; HELLO, DICT_SNAPSHOT, DICT_ACK; READ/SYNC/LIVE admission; "
+            "deterministic CBOR; max_datagram; CONT is transport fragmentation; UPDATE is semantic change; "
+            "shared dictionary hashes must be verified before LIVE. The wire must minimize bytes, while "
+            "tag meaning stays in an external dictionary and can be re-requested at a higher resolution. "
+            "Pixel RGB triplets are only reversible grouping of three UTF-8 bytes, not semantic compression; "
+            "do not delete dictionary/state meaning merely because bytes were packed. Compare compressed and "
+            "uncompressed sizes and require exact round-trip; AVIF is a candidate only if the selected encoder "
+            "proves exact pixels, while zstd or another byte codec may win for arbitrary/encrypted payloads. "
+            f"Your role and stage instruction: {stage_instruction} "
+            "Return exactly one small JSON object and no markdown: "
+            "{\"issue\":\"redundant byte/token\",\"challenge\":\"replacement\","
+            "\"evidence\":\"technical reason\",\"proposal\":\"adoptable consensus change\","
+            "\"next_action\":\"executable test\"}. Keep every value concrete and <=48 UTF-8 bytes. "
+            "Mention a real THP-TCP term such as CBOR, dictionary, pointer, UPDATE, CONT, READ, SYNC, LIVE, key, or delta. "
+            "Do not emit placeholders, greetings, questions, explanations, copied prior text, or extra keys. "
+            "The harness supplies fixed metadata (polarity, ethics, confirm, ASM, self, affect), moves meaning into "
+            "the external dictionary, and emits the strict binary UPDATE wire record."
         )
 
     def _prompt(
@@ -1082,12 +1197,9 @@ class PhotonTriad:
             "Name one real redundant byte/token in ISSUE, a real replacement in CHALLENGE, a technical "
             "reason in EVIDENCE, one CONSENSUS_PROPOSAL that all peers could adopt, an executable NEXT "
             "action, and a BLOCKER (use '-' if none). "
-            "At least one field must mention a real protocol term such as CBOR, dictionary, pointer, "
-            "UPDATE, CONT, READ, SYNC, LIVE, KAIRO, UNITY, key, label, or delta. Do not output template "
-            "letters, zeroes, ellipses, explanations, or a copied ledger. Choose exactly one polarity: "
-            "+ positive, - negative, = neutral, > proposal. Encode the reason only as 1-6 ASM instructions "
-            "using CMP,TEST,MOV,REF,DICT,PACK,DELTA,JMP,JZ,JNZ,SET,EMIT and similar opcodes; no prose. "
-            "Set self flag to 1. Output one line only, using the runtime's fixed positional field order."
+            "At least one JSON value must mention CBOR, dictionary, pointer, UPDATE, CONT, READ, SYNC, LIVE, key, delta, "
+            "Pixel, AVIF, WebP, JPEG-XL, or zstd, and every compression claim must include an exact round-trip test. "
+            "Emit only the five-key JSON object from the system instruction. Do not emit a template, zero-filled values, or prose."
         )
 
     @staticmethod
@@ -1096,9 +1208,9 @@ class PhotonTriad:
         issue_refs = ",".join(hashlib.sha256(item.encode("utf-8")).hexdigest()[:8] for item in seen_issues[-8:])
         return (
             f"REJECT={codes};USED={issue_refs};NOREPEAT=1;SELF=1;MIN=1;PTR=1. "
-            "Emit one concrete protocol optimization only. Use the fixed UPDATE tag and six content fields "
-            "then polarity (+,-,=,>), ethics(0/1/2), confirm(0/1/2), ASM instructions, self=1, and affect[7]. No dialogue or prose. "
-            "Never emit placeholder letters, zeroes, ellipses, or the previous output."
+            "Emit one concrete protocol optimization only as exactly one JSON object with keys issue, challenge, "
+            "evidence, proposal, next_action. Mention a THP-TCP term. No dialogue or prose. "
+            "Never emit placeholder letters, zeroes, ellipses, markdown, or the previous output."
         )
 
     @staticmethod

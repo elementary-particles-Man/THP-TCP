@@ -29,6 +29,22 @@ class UpdateContractTests(unittest.TestCase):
     def test_invalid_human_readable_shape_is_rejected(self):
         self.assertIsNone(parse_update_tag("new_issue: labels are wasteful"))
 
+    def test_minimal_json_boundary_is_normalized_before_binary_update(self):
+        answer = (
+            '```json\n'
+            '{"issue":"UPDATE重複key","challenge":"DICT pointer参照",'
+            '"evidence":"CBOR byte count","proposal":"dictionary keyをpointer化",'
+            '"next_action":"TEST CBOR byte count"}\n'
+            '```'
+        )
+        parsed = parse_update_tag(answer)
+        self.assertIsNotNone(parsed)
+        self.assertTrue(parsed["json_boundary_inferred"])
+        self.assertEqual(parsed["polarity_code"], ">")
+        self.assertEqual(parsed["asm_reason"], [["CMP", "DICT"], ["PACK", "DELTA"], ["EMIT", "TEST"]])
+        assessment = assess_spontaneity(answer, seen_answers=[], seen_issues=[])
+        self.assertTrue(assessment["accepted"])
+
     def test_tag_content_is_external_to_the_id(self):
         store = TagStore(self._tmp_path())
         answer = (

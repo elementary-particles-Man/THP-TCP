@@ -1,0 +1,20 @@
+{
+  "reference": {
+    "repository": "https://github.com/Summer110622/Pixel",
+    "revision": "a9c0a1a09308fb5c6a64fe43fceeafa5548e7c01",
+    "license": "MIT"
+  },
+  "host_tools": {
+    "magick": "/usr/bin/magick",
+    "avif_delegate": "libheif 1.23.6",
+    "zstd": "/usr/bin/zstd",
+    "xz": "/usr/bin/xz"
+  },
+  "method": "UTF-8/arbitrary bytes -> padded RGB triplets -> codec -> RGB decode -> byte equality; compare full file sizes",
+  "samples": {
+    "small_live": {"raw": 130, "zstd19": 65, "xz9e": 124, "avif_candidate": 418, "avif_exact": false, "webp_lossless": 194, "webp_exact": true},
+    "repeated_context": {"raw": 30720, "zstd19": 84, "xz9e": 200, "avif_candidate": 12054, "avif_exact": false, "webp_lossless": 150, "webp_exact": true},
+    "random_encrypted": {"raw": 8192, "zstd19": 8206, "xz9e": 8260, "avif_candidate": 6155, "avif_exact": false, "webp_lossless": 8332, "webp_exact": true}
+  },
+  "decision": "reject AVIF candidate for the current encoder path; keep codec negotiation experimental and require exact round-trip plus envelope-size win"
+}
