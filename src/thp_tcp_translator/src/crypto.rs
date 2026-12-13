@@ -11,8 +11,9 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::{
-    F_ENC, Hello, HelloAck, TranslateError, decode_phase0_frame, encode_hello, encode_hello_ack,
-    encode_phase0_frame,
+    F_CONT, F_ENC, F_LAST, FRAGMENT_HEADER_LEN, FRAME_HEADER_LEN, FragmentHeader, Hello, HelloAck,
+    Phase0Frame, ReassembledMessage, TOKEN_UPDATE, TranslateError, decode_fragment_header,
+    decode_phase0_frame, encode_hello, encode_hello_ack, encode_phase0_frame,
 };
 
 pub const X25519_PUBLIC_KEY_LEN: usize = 32;
@@ -102,6 +103,7 @@ impl EphemeralKeyPair {
 
 /// Directional session state. Sending and receiving sequence state is kept in
 /// the same object so a caller cannot accidentally reuse a nonce.
+#[derive(Clone)]
 pub struct SessionKeys {
     send_key: [u8; AES256_KEY_LEN],
     recv_key: [u8; AES256_KEY_LEN],
@@ -257,6 +259,122 @@ impl SessionKeys {
         }
         let plaintext = self.decrypt(frame.token, frame.flags, context_id, &frame.payload)?;
         Ok((frame.token, plaintext))
+    }
+
+    /// Encrypt a logical message into `F_ENC|F_CONT` fragments. The fragment
+    /// header stays in cleartext while each fragment data section gets its own
+    /// AEAD envelope and nonce sequence number.
+    pub fn encrypt_fragmented_phase0_message(
+        &mut self,
+        token: u8,
+        context_id: u32,
+        plaintext: &[u8],
+        msg_id: [u8; 16],
+        max_datagram: usize,
+    ) -> Result<Vec<Vec<u8>>, TranslateError> {
+        if plaintext.len() + FRAME_HEADER_LEN + AEAD_OVERHEAD <= max_datagram {
+            return Ok(vec![
+                self.encrypt_phase0_frame(token, context_id, plaintext)?,
+            ]);
+        }
+        let overhead = FRAME_HEADER_LEN + FRAGMENT_HEADER_LEN + AEAD_OVERHEAD;
+        if max_datagram < overhead + 1 {
+            return Err(TranslateError::FragmentTooSmall);
+        }
+        let chunk_capacity = max_datagram - overhead;
+        let part_total = plaintext.len().div_ceil(chunk_capacity);
+        if part_total == 0 || part_total > u8::MAX as usize {
+            return Err(TranslateError::InvalidLength);
+        }
+
+        let mut frames = Vec::with_capacity(part_total);
+        for (part_no, chunk) in plaintext.chunks(chunk_capacity).enumerate() {
+            let mut flags = F_ENC | F_CONT;
+            if part_no + 1 == part_total {
+                flags |= F_LAST;
+            }
+            let envelope = self.encrypt(TOKEN_UPDATE, flags, context_id, chunk)?;
+            let header = FragmentHeader {
+                msg_id,
+                part_no: part_no as u8,
+                part_total: part_total as u8,
+                orig_token: token,
+            };
+            let mut payload = Vec::with_capacity(FRAGMENT_HEADER_LEN + envelope.len());
+            payload.extend_from_slice(&header.msg_id);
+            payload.push(header.part_no);
+            payload.push(header.part_total);
+            payload.push(header.orig_token);
+            payload.extend_from_slice(&envelope);
+            frames.push(encode_phase0_frame(TOKEN_UPDATE, flags, &payload)?);
+        }
+        Ok(frames)
+    }
+
+    /// Decrypt ordered `F_ENC|F_CONT` fragments and return their reassembled
+    /// plaintext. Receiver sequence state is committed only after every
+    /// fragment authenticates and the complete set reassembles successfully.
+    pub fn decrypt_fragmented_phase0_message(
+        &mut self,
+        context_id: u32,
+        frames: &[Phase0Frame],
+    ) -> Result<ReassembledMessage, TranslateError> {
+        let first = frames.first().ok_or(TranslateError::FragmentIncomplete)?;
+        if first.token != TOKEN_UPDATE || (first.flags & (F_ENC | F_CONT)) != (F_ENC | F_CONT) {
+            return Err(TranslateError::FragmentInvalid);
+        }
+        let first_header = decode_fragment_header(&first.payload)?;
+        let part_total = first_header.part_total as usize;
+        let mut seen = vec![false; part_total];
+        for frame in frames {
+            if frame.token != TOKEN_UPDATE
+                || (frame.flags & (F_ENC | F_CONT)) != (F_ENC | F_CONT)
+                || (frame.flags & F_ENC) != (first.flags & F_ENC)
+            {
+                return Err(TranslateError::FragmentMismatch);
+            }
+            let header = decode_fragment_header(&frame.payload)?;
+            if header.msg_id != first_header.msg_id
+                || header.part_total as usize != part_total
+                || header.orig_token != first_header.orig_token
+            {
+                return Err(TranslateError::FragmentMismatch);
+            }
+            let index = header.part_no as usize;
+            if seen[index] {
+                return Err(TranslateError::FragmentDuplicate);
+            }
+            seen[index] = true;
+            if frame.payload.len() <= FRAGMENT_HEADER_LEN + AEAD_OVERHEAD {
+                return Err(TranslateError::InvalidEnvelope);
+            }
+        }
+
+        let mut staged = self.clone();
+        let mut decrypted_frames = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let header = decode_fragment_header(&frame.payload)?;
+            let plaintext = staged.decrypt(
+                TOKEN_UPDATE,
+                frame.flags,
+                context_id,
+                &frame.payload[FRAGMENT_HEADER_LEN..],
+            )?;
+            let mut payload = Vec::with_capacity(FRAGMENT_HEADER_LEN + plaintext.len());
+            payload.extend_from_slice(&header.msg_id);
+            payload.push(header.part_no);
+            payload.push(header.part_total);
+            payload.push(header.orig_token);
+            payload.extend_from_slice(&plaintext);
+            decrypted_frames.push(Phase0Frame {
+                token: TOKEN_UPDATE,
+                flags: frame.flags,
+                payload,
+            });
+        }
+        let message = super::reassemble_phase0_fragments(&decrypted_frames)?;
+        *self = staged;
+        Ok(message)
     }
 }
 
@@ -460,6 +578,85 @@ mod tests {
         assert_eq!(
             receiver.decrypt_phase0_frame(0x0102_0304, &unencrypted),
             Err(TranslateError::InvalidFlags)
+        );
+    }
+
+    #[test]
+    fn encrypted_fragmented_phase0_roundtrip() {
+        let initiator = EphemeralKeyPair::from_secret_bytes([15; 32]);
+        let responder = EphemeralKeyPair::from_secret_bytes([16; 32]);
+        let (hello, hello_ack) = handshake(&initiator, &responder, vec![0xab; 32]);
+        let mut sender = initiator
+            .derive_session_keys(SessionRole::Initiator, &hello, &hello_ack)
+            .unwrap();
+        let mut receiver = responder
+            .derive_session_keys(SessionRole::Responder, &hello, &hello_ack)
+            .unwrap();
+        let original: Vec<u8> = (0..180).map(|value| value as u8).collect();
+
+        let frames = sender
+            .encrypt_fragmented_phase0_message(0x0b, 0x0102_0304, &original, [0x52; 16], 64)
+            .unwrap();
+        assert!(frames.len() > 1);
+        let decoded: Vec<Phase0Frame> = frames
+            .iter()
+            .map(|frame| decode_phase0_frame(frame).unwrap())
+            .collect();
+        assert!(
+            decoded
+                .iter()
+                .all(|frame| frame.payload.len() + FRAME_HEADER_LEN <= 64)
+        );
+        assert!(decoded.iter().all(|frame| frame.token == TOKEN_UPDATE
+            && (frame.flags & (F_ENC | F_CONT)) == (F_ENC | F_CONT)));
+        assert_eq!(decoded.last().unwrap().flags & F_LAST, F_LAST);
+
+        let message = receiver
+            .decrypt_fragmented_phase0_message(0x0102_0304, &decoded)
+            .unwrap();
+        assert_eq!(message.token, 0x0b);
+        assert_eq!(message.flags, F_ENC);
+        assert_eq!(message.payload, original);
+        assert_eq!(receiver.next_recv_seq(), frames.len() as u64);
+    }
+
+    #[test]
+    fn encrypted_fragment_tamper_does_not_advance_receiver() {
+        let initiator = EphemeralKeyPair::from_secret_bytes([17; 32]);
+        let responder = EphemeralKeyPair::from_secret_bytes([18; 32]);
+        let (hello, hello_ack) = handshake(&initiator, &responder, vec![0xcd; 32]);
+        let mut sender = initiator
+            .derive_session_keys(SessionRole::Initiator, &hello, &hello_ack)
+            .unwrap();
+        let mut receiver = responder
+            .derive_session_keys(SessionRole::Responder, &hello, &hello_ack)
+            .unwrap();
+        let original = vec![0x5a; 180];
+        let encoded = sender
+            .encrypt_fragmented_phase0_message(0x0b, 0x0102_0304, &original, [0x62; 16], 64)
+            .unwrap();
+        let mut tampered = encoded.clone();
+        tampered[1][FRAME_HEADER_LEN + FRAGMENT_HEADER_LEN + AEAD_NONCE_LEN] ^= 1;
+        let tampered_frames: Vec<Phase0Frame> = tampered
+            .iter()
+            .map(|frame| decode_phase0_frame(frame).unwrap())
+            .collect();
+        assert_eq!(
+            receiver.decrypt_fragmented_phase0_message(0x0102_0304, &tampered_frames),
+            Err(TranslateError::AeadTagFailure)
+        );
+        assert_eq!(receiver.next_recv_seq(), 0);
+
+        let frames: Vec<Phase0Frame> = encoded
+            .iter()
+            .map(|frame| decode_phase0_frame(frame).unwrap())
+            .collect();
+        assert_eq!(
+            receiver
+                .decrypt_fragmented_phase0_message(0x0102_0304, &frames)
+                .unwrap()
+                .payload,
+            original
         );
     }
 
