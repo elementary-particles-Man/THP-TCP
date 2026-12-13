@@ -25,8 +25,15 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parent
-PROTON_HARNESS = ROOT.parent / "PROTON-Harness"
-if PROTON_HARNESS.is_dir():
+PROTON_HARNESS = next(
+    (
+        candidate
+        for candidate in (ROOT.parent / "PROTON-Harness", ROOT.parent / "proton-harness")
+        if candidate.is_dir()
+    ),
+    None,
+)
+if PROTON_HARNESS is not None:
     sys.path.insert(0, str(PROTON_HARNESS))
 
 from proton_harness import (  # noqa: E402
@@ -38,12 +45,17 @@ from proton_harness import (  # noqa: E402
     goal_hash,
 )
 
-from bundle import resolve  # noqa: E402
+try:  # noqa: E402
+    from bundle import resolve
+except ModuleNotFoundError as error:  # HTTP adapter does not need GGUF bundle helpers
+    if error.name != "bundle":
+        raise
+    resolve = None
 
 try:  # noqa: E402
     from photon import chat_template, render_request
 except ModuleNotFoundError as error:  # allow system-Python dry runs without gguf-py
-    if error.name != "gguf":
+    if error.name not in {"gguf", "photon"}:
         raise
     chat_template = None
     render_request = None
@@ -643,7 +655,7 @@ class PeerProcess:
     def start(self) -> None:
         if self.process is not None:
             return
-        if chat_template is None or render_request is None:
+        if resolve is None or chat_template is None or render_request is None:
             raise RuntimeError("PHOTON runtime needs the repository photon-venv with gguf-py installed")
         config = resolve(self.spec.bundle, self.spec.cache)
         self.render = chat_template(Path(config["source"]["path"]))
@@ -1158,25 +1170,16 @@ class PhotonTriad:
         self, spec: PeerSpec, stage: str = "PROPOSE", stage_instruction: str = ""
     ) -> str:
         return (
-            f"THP-TCP peer={spec.peer_id}; role={spec.role}; stage={stage}. "
-            "Work autonomously on the supplied protocol problem. Current protocol facts: "
-            "JSON bootstrap; HELLO, DICT_SNAPSHOT, DICT_ACK; READ/SYNC/LIVE admission; "
-            "deterministic CBOR; max_datagram; CONT is transport fragmentation; UPDATE is semantic change; "
-            "shared dictionary hashes must be verified before LIVE. The wire must minimize bytes, while "
-            "tag meaning stays in an external dictionary and can be re-requested at a higher resolution. "
-            "Pixel RGB triplets are only reversible grouping of three UTF-8 bytes, not semantic compression; "
-            "do not delete dictionary/state meaning merely because bytes were packed. Compare compressed and "
-            "uncompressed sizes and require exact round-trip; AVIF is a candidate only if the selected encoder "
-            "proves exact pixels, while zstd or another byte codec may win for arbitrary/encrypted payloads. "
-            f"Your role and stage instruction: {stage_instruction} "
-            "Return exactly one small JSON object and no markdown: "
-            "{\"issue\":\"redundant byte/token\",\"challenge\":\"replacement\","
-            "\"evidence\":\"technical reason\",\"proposal\":\"adoptable consensus change\","
-            "\"next_action\":\"executable test\"}. Keep every value concrete and <=48 UTF-8 bytes. "
-            "Mention a real THP-TCP term such as CBOR, dictionary, pointer, UPDATE, CONT, READ, SYNC, LIVE, key, or delta. "
-            "Do not emit placeholders, greetings, questions, explanations, copied prior text, or extra keys. "
-            "The harness supplies fixed metadata (polarity, ethics, confirm, ASM, self, affect), moves meaning into "
-            "the external dictionary, and emits the strict binary UPDATE wire record."
+            f"peer={spec.peer_id}; role={spec.role}; stage={stage}. "
+            "You are a THP-TCP engineering peer. Return one JSON object only. "
+            "Use exactly five keys: issue, challenge, evidence, proposal, next_action. "
+            "Start with {\"issue\":\" and do not output markdown, analysis, or instructions. "
+            "issue names one redundant byte or token; challenge gives its replacement; "
+            "evidence gives one exact round-trip test; proposal gives one adoptable change; "
+            "next_action gives one executable validation. Keep each value concrete and <=48 UTF-8 bytes. "
+            "Mention one real term: CBOR, dictionary, pointer, UPDATE, CONT, READ, SYNC, LIVE, key, or delta. "
+            "CONT is transport fragmentation; UPDATE is semantic change; dictionary meaning stays external. "
+            f"Stage action: {stage_instruction}. Do not quote this instruction."
         )
 
     def _prompt(
@@ -1190,16 +1193,10 @@ class PhotonTriad:
     ) -> str:
         context = "\n".join(shared[-6:]) if shared else "NONE"
         return (
-            f"STAGE={stage};SEED={self.topic};GOAL={self.goal};TURN={round_index};LEDGER_ID_ONLY=\n{context}\n"
-            f"DICT_LOOKUP_EXTERNAL=\n{lookup}\nCHAIN_STEP={stage_instruction} "
-            f"AXIOM={ETHICS_AXIOM};HARM_TEST={ETHICS_CRITERION};ETHICS=0(no_harm),1(harm_or_risk),2(unknown). "
-            "Act now without an operator question. Invent exactly one concrete THP-TCP optimization. "
-            "Name one real redundant byte/token in ISSUE, a real replacement in CHALLENGE, a technical "
-            "reason in EVIDENCE, one CONSENSUS_PROPOSAL that all peers could adopt, an executable NEXT "
-            "action, and a BLOCKER (use '-' if none). "
-            "At least one JSON value must mention CBOR, dictionary, pointer, UPDATE, CONT, READ, SYNC, LIVE, key, delta, "
-            "Pixel, AVIF, WebP, JPEG-XL, or zstd, and every compression claim must include an exact round-trip test. "
-            "Emit only the five-key JSON object from the system instruction. Do not emit a template, zero-filled values, or prose."
+            f"stage={stage}; turn={round_index}; topic={self.topic}; goal={self.goal}; "
+            f"known_ids={context}; dictionary_lookup={lookup}; action={stage_instruction}. "
+            "Invent one new THP-TCP optimization now. Return only the five-key JSON object. "
+            "Use short concrete values and mention one real protocol term. Do not repeat the task text."
         )
 
     @staticmethod
