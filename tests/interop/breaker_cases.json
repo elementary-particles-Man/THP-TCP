@@ -1,0 +1,50 @@
+{
+  "schema": "THP-TCP-Breaker-Cases",
+  "version": "1.0",
+  "cases": [
+    {
+      "case_id": "misunderstanding_in_live",
+      "injected_fault": "same baseline and dictionary but intent interpretation diverges",
+      "expected_token": "LIVE_STATE_DELTA",
+      "expected_state": "LIVE",
+      "repair_rule": "use repair_request for local semantic repair"
+    },
+    {
+      "case_id": "missing_baseline",
+      "injected_fault": "peer cannot prove required baseline",
+      "expected_token": "READ_THIS",
+      "expected_state": "READ_REQUIRED",
+      "repair_rule": "return references, hashes, and minimal decoder"
+    },
+    {
+      "case_id": "missing_required_field",
+      "injected_fault": "required CBOR key is absent or has invalid type",
+      "expected_token": "ERROR",
+      "expected_error_reason": "FIELD_INVALID",
+      "expected_state": "LIVE_PROTOCOL_ERROR",
+      "repair_rule": "reject frame and allow corrected resend"
+    },
+    {
+      "case_id": "stale_dictionary",
+      "injected_fault": "peer holds stale dictionary hash",
+      "expected_token": "SYNC_DELTA",
+      "expected_state": "SYNC_REQUIRED",
+      "repair_rule": "send delta only and return through SYNC_ACKED"
+    },
+    {
+      "case_id": "unknown_critical_key",
+      "injected_fault": "unknown key listed in critical_keys",
+      "expected_token": "ERROR",
+      "expected_error_reason": "CRITICAL_KEY_UNKNOWN",
+      "expected_state": "LIVE_PROTOCOL_ERROR",
+      "repair_rule": "reject frame; sender removes or defines key before resend"
+    },
+    {
+      "case_id": "state_hash_mismatch",
+      "injected_fault": "baseline is accepted but state hash diverges",
+      "expected_token": "SYNC_REQUEST",
+      "expected_state": "HASH_MISMATCH",
+      "repair_rule": "request current hash and delta resynchronization"
+    }
+  ]
+}

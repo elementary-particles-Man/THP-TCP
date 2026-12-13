@@ -1,0 +1,167 @@
+{
+  "schema": "THP-TCP-Session",
+  "version": "1.0",
+  "session_id": "thp-session-0001",
+  "purpose": "Demonstrate READ/SYNC/LIVE plus User Bridge confirmation without unstructured protocol control.",
+  "participants": [
+    {
+      "node_id": "ai-alpha",
+      "role": "initiator"
+    },
+    {
+      "node_id": "ai-beta",
+      "role": "responder"
+    },
+    {
+      "node_id": "user-bridge",
+      "role": "translation_ai_boundary"
+    }
+  ],
+  "user_bridge": {
+    "goal": "Create a low-load THP-TCP session that can span informal observation and structured analysis.",
+    "constraints": [
+      "AI-to-AI core remains deterministic",
+      "user does not speak THP-TCP",
+      "confirmation view is not censorship",
+      "uncertainty must be preserved"
+    ],
+    "risk_tolerance": "low_false_certainty",
+    "approval_policy": "summaries_and_audit_refs_only",
+    "stop_condition": "session_confirmation_emitted",
+    "output_format": "confirmation_view"
+  },
+  "events": [
+    {
+      "seq": 1,
+      "from": "ai-alpha",
+      "to": "ai-beta",
+      "token": "READ_THIS",
+      "state_before": "UNKNOWN",
+      "state_after": "READ_SENT",
+      "payload_fields": [
+        "spec_uri",
+        "spec_hash",
+        "token_table_uri",
+        "token_table_hash",
+        "cbor_table_uri",
+        "cbor_table_hash",
+        "required_ack_hash"
+      ],
+      "unstructured_control": false
+    },
+    {
+      "seq": 2,
+      "from": "ai-beta",
+      "to": "ai-alpha",
+      "token": "DICT_ACK",
+      "state_before": "READ_SENT",
+      "state_after": "BASELINE_ACKED",
+      "payload_fields": [
+        "context_id",
+        "dict_hash",
+        "status"
+      ],
+      "unstructured_control": false
+    },
+    {
+      "seq": 3,
+      "from": "ai-alpha",
+      "to": "ai-beta",
+      "token": "SYNC_DELTA",
+      "state_before": "BASELINE_ACKED",
+      "state_after": "SYNC_REQUIRED",
+      "payload_fields": [
+        "from_spec_hash",
+        "to_spec_hash",
+        "token_delta",
+        "field_delta",
+        "required_ack_hash"
+      ],
+      "unstructured_control": false
+    },
+    {
+      "seq": 4,
+      "from": "ai-beta",
+      "to": "ai-alpha",
+      "token": "DICT_ACK",
+      "state_before": "SYNC_REQUIRED",
+      "state_after": "SYNC_ACKED",
+      "payload_fields": [
+        "context_id",
+        "dict_hash",
+        "status"
+      ],
+      "unstructured_control": false
+    },
+    {
+      "seq": 5,
+      "from": "ai-alpha",
+      "to": "ai-beta",
+      "token": "LIVE_STATE_DELTA",
+      "state_before": "SYNC_ACKED",
+      "state_after": "LIVE",
+      "payload_fields": [
+        "state_id",
+        "delta_seq",
+        "intent",
+        "confidence",
+        "urgency",
+        "risk",
+        "affect",
+        "contradiction_pressure",
+        "novelty",
+        "trust_delta"
+      ],
+      "encoded_bytes_estimate": 19,
+      "unstructured_control": false
+    },
+    {
+      "seq": 6,
+      "from": "user-bridge",
+      "to": "user",
+      "token": "CONFIRMATION_VIEW",
+      "state_before": "LIVE",
+      "state_after": "SESSION_CONFIRMED",
+      "payload_fields": [
+        "goal_pursued",
+        "assumption_set",
+        "evidence_referenced",
+        "uncertainty_remaining",
+        "decision_points",
+        "repair_paths_triggered",
+        "final_result",
+        "audit_trace_ref"
+      ],
+      "is_censorship": false,
+      "modifies_protocol_state": false
+    }
+  ],
+  "confirmation_view": {
+    "goal_pursued": "Demonstrate a strict THP-TCP core with a flexible translation AI boundary.",
+    "assumption_set": [
+      "ai-beta initially lacks current baseline",
+      "sync delta is sufficient after READ",
+      "LIVE uses compact state delta instead of restated context"
+    ],
+    "evidence_referenced": [
+      "docs/spec/THP-TCP-AI-Harmony-Contract-v1.0.md",
+      "docs/spec/THP-TCP-Three-Layer-Model-v1.0.md",
+      "docs/spec/THP-TCP-User-Bridge-v1.0.md",
+      "docs/spec/THP-TCP-v1.0.3-Addendum.md",
+      "docs/eval/THP-TCP-Payload-Reduction-v1.0.md"
+    ],
+    "uncertainty_remaining": [
+      "independent third-party implementations are not yet connected",
+      "payload reduction is proven only for current prototype LIVE_STATE_DELTA fields"
+    ],
+    "decision_points": [
+      "unknown peer receives READ_THIS",
+      "stale baseline receives SYNC_DELTA",
+      "current peer enters LIVE",
+      "user receives confirmation view, not protocol frames"
+    ],
+    "repair_paths_triggered": [],
+    "final_result": "THP-TCP session thp-session-0001 reaches LIVE and emits a confirmation view.",
+    "audit_trace_ref": "tests/interop/session_0001.json"
+  }
+}

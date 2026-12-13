@@ -39,13 +39,13 @@ A session begins after:
 - `8: kx_mode` = uint      // 1 = X25519
 - `9: kdf_mode` = uint     // 1 = HKDF-SHA256
 - `10: aead_mode` = uint   // 1 = AES-256-GCM
-- `11: key_id_hint` = bytes (optional)
+- `64: key_id_hint` = bytes (optional; follows the normative CBOR field table)
 
 ### 3.2 HELLO_ACK (opcode 0x02) CBOR map keys (additions)
 
 - `7: kx_pub` = bytes(32)  // X25519 public key (Responder)
-- `12: accept_max_datagram` = uint
-- `13: accept_crypto` = uint (0/1)
+- `64: accept_max_datagram` = uint
+- `65: accept_crypto` = uint (0/1)
 
 ---
 

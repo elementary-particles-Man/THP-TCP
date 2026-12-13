@@ -1,0 +1,169 @@
+{
+  "schema": "THP-TCP-Session",
+  "version": "1.0",
+  "session_id": "thp-session-0002-domain-span",
+  "purpose": "Demonstrate User Bridge domain span from low-structure local observation to high-structure market analysis.",
+  "domains": [
+    {
+      "domain_id": "local-social-observation",
+      "label": "low_structure_high_noise",
+      "bridge_state": {
+        "domain_class": "local_social_observation",
+        "source_profile": "informal_multi_speaker",
+        "uncertainty_model": "high_context_high_noise",
+        "time_scope": "last_night_to_next_morning",
+        "evidence_policy": "preserve_source_strength",
+        "risk_policy": "no_unqualified_prediction",
+        "output_schema": [
+          "summary",
+          "confidence",
+          "source_strength",
+          "contradiction_points",
+          "next_evidence_needed"
+        ]
+      },
+      "live_deltas": [
+        {
+          "token": "LIVE_STATE_DELTA",
+          "state_id": "local-social-observation",
+          "delta_seq": 1,
+          "intent": "classify_observation_strength",
+          "confidence": 42,
+          "urgency": 58,
+          "risk": 73,
+          "contradiction_pressure": 88,
+          "novelty": 31,
+          "trust_delta": -6,
+          "repair_request": "none",
+          "domain_payload_keys": [
+            "direct_observation",
+            "hearsay",
+            "source_buckets"
+          ]
+        },
+        {
+          "token": "LIVE_STATE_DELTA",
+          "state_id": "local-social-observation",
+          "delta_seq": 2,
+          "intent": "request_source_separation",
+          "confidence": 55,
+          "urgency": 52,
+          "risk": 68,
+          "contradiction_pressure": 91,
+          "novelty": 24,
+          "trust_delta": 2,
+          "repair_request": "source_time_reconstruction",
+          "domain_payload_keys": [
+            "contradiction_points",
+            "next_evidence_needed"
+          ]
+        }
+      ],
+      "confirmation_view": {
+        "summary": "Informal reports indicate increased watch activity and mixed claims about fire, dispute, and rice price movement, but cause and effect remain unresolved.",
+        "confidence": "medium_low",
+        "source_strength": {
+          "direct_observation": "strong",
+          "repeated_independent_claim": "medium",
+          "single_hearsay": "weak"
+        },
+        "contradiction_points": [
+          "reason for increased watch activity differs by speaker",
+          "reported fire location is inconsistent",
+          "rice price claim may be fact or sentiment"
+        ],
+        "next_evidence_needed": [
+          "speaker-level timestamps",
+          "direct observation separated from hearsay",
+          "independent record of the same event"
+        ]
+      }
+    },
+    {
+      "domain_id": "ny-market-analysis-template",
+      "label": "high_structure_time_series",
+      "bridge_state": {
+        "domain_class": "financial_market_analysis",
+        "source_profile": "structured_time_series",
+        "uncertainty_model": "probabilistic_scenario",
+        "time_scope": "T-5d_to_T+1d",
+        "evidence_policy": {
+          "allowed": [
+            "user_supplied_time_series",
+            "user_specified_observation_events",
+            "structured_history_summary",
+            "internal_consistency_checks"
+          ],
+          "forbidden": [
+            "unstated_external_facts",
+            "unverified_price_assertions"
+          ]
+        },
+        "risk_policy": {
+          "false_certainty": "reject",
+          "contradiction_handling": "preserve_and_report",
+          "repair_mode": "typed_repair_or_hold"
+        },
+        "audit_trace_ref": "bridge://session/NY_market_analysis_template/T0"
+      },
+      "live_deltas": [
+        {
+          "token": "LIVE_STATE_DELTA",
+          "state_id": "ny-market-analysis-template",
+          "delta_seq": 1,
+          "intent": "initial_hypothesis_frame",
+          "confidence": 64,
+          "urgency": 96,
+          "risk": 140,
+          "contradiction_pressure": 32,
+          "domain_payload_keys": [
+            "hypothesis_set",
+            "assumption_set",
+            "missing_evidence"
+          ]
+        },
+        {
+          "token": "LIVE_STATE_DELTA",
+          "state_id": "ny-market-analysis-template",
+          "delta_seq": 2,
+          "intent": "evidence_update",
+          "confidence": 78,
+          "urgency": 80,
+          "risk": 110,
+          "contradiction_pressure": 20,
+          "domain_payload_keys": [
+            "evidence_update",
+            "contradiction_points",
+            "next_evidence_needed"
+          ]
+        },
+        {
+          "token": "LIVE_STATE_DELTA",
+          "state_id": "ny-market-analysis-template",
+          "delta_seq": 3,
+          "intent": "repair_or_hold",
+          "confidence": 52,
+          "urgency": 120,
+          "risk": 170,
+          "repair_request": "request_more_evidence",
+          "domain_payload_keys": [
+            "repair_type",
+            "reason",
+            "hold_condition"
+          ]
+        }
+      ],
+      "confirmation_view": {
+        "scenarios": [
+          "observations are sufficient and hypotheses converge",
+          "observations are insufficient and the session enters hold",
+          "short-term and medium-term interpretations conflict and repair is requested",
+          "comparison baseline is missing and finalization is blocked"
+        ],
+        "confidence": "scenario_dependent",
+        "audit_trace_ref": "bridge://session/NY_market_analysis_template/T0"
+      }
+    }
+  ],
+  "unstructured_control": false
+}
