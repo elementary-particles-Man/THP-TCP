@@ -1,0 +1,12 @@
+path	type	size_bytes	git_head	remote	status	disposition
+/media/flux/Strage/LOCAL-LLM/src/COSM-BRG-ECO	git	5779404	feb6145278c5360a6dd337a2ffe8b32d5e764ff4	https://github.com/elementary-particles-Man/COSM-BRG-ECO.git	-	external-clone-reference;source-or-latest-kept-under-dev_support-or-upstream
+/media/flux/Strage/LOCAL-LLM/src/PHOTON-Rebuilt	git	8836335648	91f11038448b3ac8b8e5de22442bdb78f9d6144a	https://github.com/kiyo2010/Fujitsu-Kozuchi-PHOTON-Rebuilt-Ver.git	?? PHOTON-THP-TCP-TRIAD.md;?? configs/thp-tcp-triad.example.json;?? photon_triad.py;?? tests/test_photon_triad.py	external-clone-reference;source-or-latest-kept-under-dev_support-or-upstream
+/media/flux/Strage/LOCAL-LLM/src/PROTON-Harness	data	155702	-	-	-	source-migrated-under-experiments
+/media/flux/Strage/LOCAL-LLM/src/PROTON-Platform	data	35713	-	-	-	source-migrated-under-experiments
+/media/flux/Strage/LOCAL-LLM/src/PageIndex2GPT	git	81095	db15dc3f7cd4351acac48dd95fd6437b0f2f9584	https://github.com/elementary-particles-Man/PageIndex2GPT.git	-	external-clone-reference;source-or-latest-kept-under-dev_support-or-upstream
+/media/flux/Strage/LOCAL-LLM/src/Strata	git	239450388	7f7dda380ce302f21439c5ad7f94d854f6048afd	https://github.com/Niko1221/Strata.git	-	external-clone-reference;source-or-latest-kept-under-dev_support-or-upstream
+/media/flux/Strage/LOCAL-LLM/src/fast-agent	data	0	-	-	-	source-migrated-under-experiments
+/media/flux/Strage/LOCAL-LLM/src/goose	git	8488071382	0c42b8a2ea2586054fb323b81be00a0c828bef2c	https://github.com/aaif-goose/goose.git	 M crates/oi-kit-agent/src/cosm_context.rs; M crates/oi-kit-agent/src/inference.rs	local-diff-preserved-under-experiments/source-diffs
+/media/flux/Strage/LOCAL-LLM/src/llama-cpp-rdna-boosts	git	738518808	f584ff670662743d6f2cfb614cd539325dd64b50	https://github.com/stew675/llama.cpp	-	external-clone-reference;source-or-latest-kept-under-dev_support-or-upstream
+/media/flux/Strage/LOCAL-LLM/src/llama.cpp-photon	git	1132112613	527b67126edabbaec810786ef4ffa98046f6e7b0	https://github.com/ggml-org/llama.cpp.git	-	external-clone-reference;source-or-latest-kept-under-dev_support-or-upstream
+/media/flux/Strage/LOCAL-LLM/src/photon-venv	data	84923874	-	-	-	recreatable-runtime-environment-not-repo-data

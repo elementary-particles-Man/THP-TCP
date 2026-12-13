@@ -1,0 +1,29 @@
+{
+  "mode": "run-finished",
+  "runtime": "3 x Qwen3-4B-Instruct-2507-Q4_K_M PHOTON workers on AMD Vulkan",
+  "rounds_requested": 3,
+  "turns": 9,
+  "spontaneous_accepted": 0,
+  "stalled_turns": 9,
+  "pseudo_emotion_model": 0,
+  "pseudo_emotion_fallback": 9,
+  "wire_layout": "UPDATE:u=[tag_id8,polarity1B,self1,affect7B]",
+  "json_boundary_inferred": 0,
+  "ethics_counts": {"0": 0, "1": 0, "2": 9},
+  "confirm_counts": {"0": 0, "1": 0, "2": 9},
+  "debate_status": "transport-only",
+  "commit": false,
+  "transcript": "/media/flux/Strage/LOCAL-LLM/runtime/qwen3-photon-thp-tcp-pixel-hypothesis-20261210.bin",
+  "rejection_reasons": {
+    "UPDATE tag is missing": 9,
+    "UPDATE field count is invalid": 9,
+    "self_initiated is not true": 9,
+    "new_issue is missing": 9,
+    "challenge is missing": 9,
+    "consensus proposal is missing": 9,
+    "next_action is missing": 9,
+    "polarity is missing": 9,
+    "ethics is missing": 9,
+    "ASM reason is missing": 9
+  }
+}
