@@ -3,6 +3,9 @@ use std::fmt;
 mod crypto;
 
 pub use crypto::{EphemeralKeyPair, SessionKeys, SessionRole};
+pub use pageindex2gpt_core::{
+    ThpDictPack, ThpDictPackError, ThpDictPackHeader, ThpDictPackRawInput,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -33,6 +36,7 @@ pub enum TranslateError {
     InvalidCryptoParameters,
     InvalidKeyMaterial,
     InvalidEnvelope,
+    InvalidDictPack,
     AeadTagFailure,
     UnknownKeyId,
     NonceReuse,
@@ -60,6 +64,7 @@ impl fmt::Display for TranslateError {
             TranslateError::InvalidCryptoParameters => write!(f, "invalid crypto parameters"),
             TranslateError::InvalidKeyMaterial => write!(f, "invalid X25519 key material"),
             TranslateError::InvalidEnvelope => write!(f, "invalid AEAD envelope"),
+            TranslateError::InvalidDictPack => write!(f, "invalid THP-DICT-PACK"),
             TranslateError::AeadTagFailure => write!(f, "AEAD tag verification failed"),
             TranslateError::UnknownKeyId => write!(f, "unknown key id"),
             TranslateError::NonceReuse => write!(f, "nonce reuse or replay detected"),
@@ -429,6 +434,49 @@ pub fn decode_dict_snapshot(bytes: &[u8]) -> Result<DictSnapshot, TranslateError
     Ok(snapshot)
 }
 
+/// Put a PIG-common THP-DICT-PACK into the existing DICT_SNAPSHOT outer
+/// schema. The outer context/sequence fields and fragmentation contract are
+/// unchanged.
+pub fn encode_dict_snapshot_pack(
+    context_id: u64,
+    dict_seq: u64,
+    dict_total: u64,
+    input: &ThpDictPackRawInput<'_>,
+) -> Result<DictSnapshot, TranslateError> {
+    let dict_chunk = ThpDictPack::encode_raw(input).map_err(map_dict_pack_error)?;
+    let snapshot = DictSnapshot {
+        context_id,
+        dict_seq,
+        dict_total,
+        dict_chunk,
+    };
+    validate_dict_snapshot_chunk(&snapshot)?;
+    Ok(snapshot)
+}
+
+/// Decode a fully reassembled DICT_SNAPSHOT chunk as a PIG-common pack.
+pub fn decode_dict_snapshot_pack(snapshot: &DictSnapshot) -> Result<ThpDictPack, TranslateError> {
+    validate_dict_snapshot_chunk(snapshot)?;
+    ThpDictPack::decode(&snapshot.dict_chunk).map_err(map_dict_pack_error)
+}
+
+/// Decode and bind a pack to the negotiated semantic identity before LIVE.
+pub fn decode_dict_snapshot_pack_bound(
+    snapshot: &DictSnapshot,
+    semantic_dict_hash: &[u8; 32],
+    protocol_spec_hash: &[u8; 32],
+    dictionary_generation: u64,
+) -> Result<ThpDictPack, TranslateError> {
+    let pack = decode_dict_snapshot_pack(snapshot)?;
+    pack.validate_binding(
+        semantic_dict_hash,
+        protocol_spec_hash,
+        dictionary_generation,
+    )
+    .map_err(map_dict_pack_error)?;
+    Ok(pack)
+}
+
 pub fn encode_dict_ack(ack: &DictAck) -> Result<Vec<u8>, TranslateError> {
     validate_dict_ack(ack)?;
     let mut out = Vec::with_capacity(24 + ack.dict_hash.len());
@@ -550,6 +598,10 @@ pub fn validate_dict_snapshot_chunk_for_datagram(
         return Err(TranslateError::InvalidLength);
     }
     Ok(())
+}
+
+fn map_dict_pack_error(_: ThpDictPackError) -> TranslateError {
+    TranslateError::InvalidDictPack
 }
 
 fn validate_max_datagram(max_datagram: u64) -> Result<(), TranslateError> {
@@ -1571,6 +1623,72 @@ mod tests {
         assert_eq!(
             validate_dict_snapshot_chunk(&zero_total),
             Err(TranslateError::InvalidCbor)
+        );
+    }
+
+    #[test]
+    fn pig_dict_pack_uses_existing_snapshot_and_fragment_boundaries() {
+        let semantic_hash = [0x11; 32];
+        let protocol_hash = [0x22; 32];
+        let input = ThpDictPackRawInput {
+            semantic_dict_hash: semantic_hash,
+            protocol_spec_hash: protocol_hash,
+            dictionary_generation: 1,
+            entry_count: 32,
+            bit_order: pageindex2gpt_core::BitOrder::Msb0,
+            valid_bit_len: 32,
+            representation_generation: [0x33; 32],
+            payload: b"id-delta-payload",
+        };
+        let snapshot = encode_dict_snapshot_pack(7, 0, 1, &input).unwrap();
+        let snapshot_cbor = encode_dict_snapshot(&snapshot).unwrap();
+        let decoded_snapshot = decode_dict_snapshot(&snapshot_cbor).unwrap();
+        let pack =
+            decode_dict_snapshot_pack_bound(&decoded_snapshot, &semantic_hash, &protocol_hash, 1)
+                .unwrap();
+        assert_eq!(pack.restore_payload().unwrap(), input.payload);
+
+        let frames =
+            fragment_phase0_message(TOKEN_DICT_SNAPSHOT, 0, &snapshot_cbor, [0x44; 16], 64)
+                .unwrap();
+        let decoded_frames = frames
+            .iter()
+            .map(|frame| decode_phase0_frame(frame).unwrap())
+            .collect::<Vec<_>>();
+        let rebuilt = reassemble_phase0_fragments(&decoded_frames).unwrap();
+        assert_eq!(
+            decode_reassembled_bootstrap_message(&rebuilt).unwrap(),
+            BootstrapMessage::DictSnapshot(snapshot)
+        );
+    }
+
+    #[test]
+    fn pig_dict_pack_rejects_unknown_or_wrong_generation_before_live() {
+        let snapshot = DictSnapshot {
+            context_id: 7,
+            dict_seq: 0,
+            dict_total: 1,
+            dict_chunk: b"not-a-pack".to_vec(),
+        };
+        assert_eq!(
+            decode_dict_snapshot_pack(&snapshot),
+            Err(TranslateError::InvalidDictPack)
+        );
+
+        let input = ThpDictPackRawInput {
+            semantic_dict_hash: [0x11; 32],
+            protocol_spec_hash: [0x22; 32],
+            dictionary_generation: 2,
+            entry_count: 1,
+            bit_order: pageindex2gpt_core::BitOrder::Msb0,
+            valid_bit_len: 8,
+            representation_generation: [0x33; 32],
+            payload: &[0x01],
+        };
+        let snapshot = encode_dict_snapshot_pack(7, 0, 1, &input).unwrap();
+        assert_eq!(
+            decode_dict_snapshot_pack_bound(&snapshot, &[0x11; 32], &[0x22; 32], 1),
+            Err(TranslateError::InvalidDictPack)
         );
     }
 
